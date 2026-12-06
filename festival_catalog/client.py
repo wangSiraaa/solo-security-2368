@@ -32,6 +32,10 @@ class ResolveResult:
     n: int | None
     rtl: bool = False
     trace: list[str] = field(default_factory=list)
+    # 实际命中的变体声明（locales/plural/gender/honorific/text），
+    # 议程台据此签出“语言展示依据”，可核查为何展示该译文
+    chosen_variant: dict | None = None
+    font_name: str | None = None
 
 
 class Store:
@@ -81,9 +85,12 @@ class Store:
     def has_key(self, key_id: str) -> bool:
         return key_id in self.state["keys"]
 
-    def install_branch(self, token: bytes, *, supported_schema: int,
-                       now: datetime) -> None:
-        """原子接入受限分支；任何核验失败都保持原状态不变。"""
+    def _match_branch(self, token: bytes, *, supported_schema: int,
+                      now: datetime) -> tuple[dict, dict]:
+        """全量核验密封分支并匹配本机密钥/目录/能力/交接时刻；失败即抛错。
+
+        任何核验都发生在状态变更之前，调用方据此保证接入失败时本地状态不变。
+        """
         package = self.state.get("public")
         if package is None:
             raise CatalogError("公开包尚未安装")
@@ -106,10 +113,45 @@ class Store:
                 f"分支模式 v{payload['schema_version']} 超出本机能力 v{supported_schema}")
         if payload["catalog_id"] != package["catalog_id"]:
             raise CatalogError("分支目录来源不一致")
-        if now >= datetime.fromisoformat(payload["unveil_at"]):
-            raise CatalogError("已到/超过揭幕时刻的分支必须走揭幕流程接入")
-        self.state["branches"][meta["key_id"] + ":" + payload["unveil_at"]] = payload
+        unveil_at = datetime.fromisoformat(payload["unveil_at"])
+        # 合法交接时刻：会议开场（== 揭幕点）才首次发分支/首次获准接收，
+        # 因此 now == unveil_at 的当刻交接必须放行并就地就位；
+        # 仅严格晚于揭幕点的“迟到交接”拒绝（须走当场揭幕即时接入）。
+        if now > unveil_at:
+            raise CatalogError(
+                f"已过揭幕时刻 {payload['unveil_at']} 的分支不能再提前就位接入，"
+                "请在揭幕点交接或走当场揭幕流程")
+        return meta, payload
+
+    def install_branch(self, token: bytes, *, supported_schema: int,
+                       now: datetime) -> dict:
+        """原子接入受限分支（交接就位）；任何核验失败都保持原状态不变。"""
+        meta, payload = self._match_branch(
+            token, supported_schema=supported_schema, now=now)
+        slot = meta["key_id"] + ":" + payload["unveil_at"]
+        self.state["branches"][slot] = payload
         self._flush()
+        return payload
+
+    def replace_branch(self, opaque_id: str, token: bytes, *,
+                       supported_schema: int, now: datetime) -> dict:
+        """单换分支版本：先核验新分支，再一次性撤下同一桩的旧版本并就位。
+
+        核验失败时旧版本保持不动；核验通过后删除与新分支 supersedes 相交的
+        全部旧槽位（含已激活槽位），与新槽位在同一次落盘中完成替换。
+        """
+        meta, payload = self._match_branch(
+            token, supported_schema=supported_schema, now=now)
+        supersedes = set(payload.get("supersedes", [])) | {opaque_id}
+        for slot in list(self.state["branches"].keys()):
+            old = self.state["branches"][slot]
+            if opaque_id in old.get("supersedes", []) or \
+                    supersedes.intersection(old.get("supersedes", [])):
+                del self.state["branches"][slot]
+        slot = meta["key_id"] + ":" + payload["unveil_at"]
+        self.state["branches"][slot] = payload
+        self._flush()
+        return payload
 
     def activate_at_unveil(self, *, now: datetime) -> list[str]:
         """揭幕时刻：把已就位的分支原子激活（替换对应不透明桩）。"""
@@ -319,7 +361,8 @@ class Resolver:
                 trace.append(f"字体缺字形（{self.font.name}），试下一变体")
                 continue
             return ResolveResult(text, provenance, entry["id"], locale, n,
-                                 variant.get("rtl", False), trace)
+                                 variant.get("rtl", False), trace,
+                                 chosen_variant=variant, font_name=self.font.name)
         return None
 
     def _safe_result(self, key: str, locale: str, n: int | None,

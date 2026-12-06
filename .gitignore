@@ -1,0 +1,14 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Git 分出的旧版工作树（保留拒收复现环境，不纳入主工作树提交）
+.worktrees/
+
+# 排演运行产物
+meeting_runs/
+festival-rehearsal-*/
+approved-arrival-*/
+council-rehearsal-*/

@@ -7,4 +7,6 @@
   也只能看到不透明条目与安全占位语，无法借后备索引识别词根。
 """
 
-__all__ = ["plurals", "seal", "catalog", "devices", "client", "subtitles"]
+__all__ = ["plurals", "seal", "catalog", "devices", "client", "subtitles",
+           "signing", "proposal", "meeting_data", "agenda", "seatbook",
+           "election", "council"]
